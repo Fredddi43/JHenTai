@@ -1,0 +1,109 @@
+name: Unsigned iOS build
+
+# Applies patches/*.patch on top of the upstream base commit, saves the result to the
+# duo-fixes branch, and builds an IPA without any signing identity.
+on:
+  push:
+    branches:
+      - ios-build
+    paths:
+      - 'patches/**'
+
+concurrency:
+  group: ios-unsigned
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  FLUTTER_VERSION: 3.44.8
+  BASE_COMMIT: f6996bb9ef6f18a695c512b58f9d94c757d5ec52
+  EXPECTED_TREE: f565c3b62fc5d60d59fbcf93ccf37e991398080b
+
+jobs:
+  combine:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      sha: ${{ steps.apply.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: apply
+        name: Apply patches and save branch
+        run: |
+          mkdir "$RUNNER_TEMP/patches" && cp patches/*.patch "$RUNNER_TEMP/patches/"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B duo-fixes "$BASE_COMMIT"
+          git am "$RUNNER_TEMP"/patches/*.patch
+          test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_TREE"
+          git push --force origin duo-fixes
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  test:
+    needs: combine
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.combine.outputs.sha }}
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: master
+          cache: true
+      - run: flutter pub get
+      - name: Analyze (errors only)
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+      - name: Test
+        if: success() || failure()
+        run: flutter test
+
+  build:
+    needs: combine
+    # Standard hosted runner, free for public repositories
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.combine.outputs.sha }}
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+      - run: xcodebuild -version
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: master
+          cache: true
+      - run: flutter --version
+      - run: flutter pub get
+      - name: Build without signing
+        run: |
+          flutter precache --ios
+          (cd ios && pod update)
+          flutter build ios -t lib/src/main.dart --release --no-codesign
+          sh thin-payload.sh build/ios/iphoneos/*.app
+      - name: Package and check
+        run: |
+          VERSION=$(grep '^version: ' pubspec.yaml | cut -d ' ' -f 2)
+          cd build
+          mkdir -p Payload
+          mv ios/iphoneos/*.app Payload
+          APP=$(ls -d Payload/*.app)
+          plutil -p "$APP/Info.plist" | grep -E 'CFBundleShortVersion|CFBundleVersion|DTSDKName|DTXcode|MinimumOS|CFBundleIdentifier'
+          lipo -info "$APP/Runner"
+          find "$APP" -name embedded.mobileprovision -o -name _CodeSignature
+          codesign -dv "$APP" || true
+          zip -9 -q -r "JHenTai_${VERSION}_duo-fixes_unsigned.ipa" Payload
+          shasum -a 256 *.ipa
+          ls -l *.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-ipa
+          path: build/*.ipa
+          if-no-files-found: error
