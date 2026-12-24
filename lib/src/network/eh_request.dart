@@ -1051,6 +1051,8 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
         onReceiveProgress: onReceiveProgress,
       ),
       url,
+      // A FormData body can only be sent once, so a second attempt would always fail.
+      maxRetry: data is FormData ? 0 : _maxRetryOnHandshakeError,
     );
 
     _emitEHExceptionIfFailed(response);
@@ -1063,22 +1065,23 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
   /// These errors often succeed on immediate retry.
   Future<Response> _requestWithRetry(
     Future<Response> Function() request,
-    String url,
-  ) async {
+    String url, {
+    int maxRetry = _maxRetryOnHandshakeError,
+  }) async {
     for (int attempt = 0;; attempt++) {
       try {
         return await request();
       } on DioException catch (e) {
-        if (_isHandshakeError(e) && attempt < _maxRetryOnHandshakeError) {
-          log.warning('Handshake error on attempt ${attempt + 1}/$_maxRetryOnHandshakeError, retrying... url=$url');
+        if (_isHandshakeError(e) && attempt < maxRetry) {
+          log.warning('Handshake error on attempt ${attempt + 1}/$maxRetry, retrying... url=$url');
           _markDomainFrontingIpUnavailable(e.requestOptions);
           await Future.delayed(Duration(milliseconds: 200 * (attempt + 1)));
           continue;
         }
         throw _convertExceptionIfGalleryDeleted(e);
       } on HandshakeException catch (e) {
-        if (attempt < _maxRetryOnHandshakeError) {
-          log.warning('HandshakeException on attempt ${attempt + 1}/$_maxRetryOnHandshakeError, retrying... url=$url');
+        if (attempt < maxRetry) {
+          log.warning('HandshakeException on attempt ${attempt + 1}/$maxRetry, retrying... url=$url');
           await Future.delayed(Duration(milliseconds: 200 * (attempt + 1)));
           continue;
         }
@@ -1089,8 +1092,8 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
           message: e.toString(),
         );
       } on SocketException catch (e) {
-        if (attempt < _maxRetryOnHandshakeError) {
-          log.warning('SocketException on attempt ${attempt + 1}/$_maxRetryOnHandshakeError, retrying... url=$url');
+        if (attempt < maxRetry) {
+          log.warning('SocketException on attempt ${attempt + 1}/$maxRetry, retrying... url=$url');
           await Future.delayed(Duration(milliseconds: 200 * (attempt + 1)));
           continue;
         }
