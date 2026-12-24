@@ -1,0 +1,36 @@
+name: Hand over IPA
+
+# Copies the built IPA to a short-lived ipa-transfer branch, then removes that branch.
+on:
+  push:
+    branches:
+      - ios-build
+    paths:
+      - .github/workflows/hand-over-ipa.yml
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  hand-over:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: unsigned-ipa
+          run-id: 51621979687
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/ipa
+      - name: Push, wait, clean up
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch --orphan ipa-transfer
+          cp "$RUNNER_TEMP"/ipa/*.ipa .
+          git add ./*.ipa
+          git commit -m "Unsigned IPA from run 51621979687"
+          git push --force origin ipa-transfer
+          sleep 300
+          git push origin --delete ipa-transfer
